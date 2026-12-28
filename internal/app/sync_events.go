@@ -611,6 +611,10 @@ func (a *App) handleLiveSyncMessage(ctx context.Context, opts SyncOptions, v *ev
 		return
 	}
 	pm := wa.ParseLiveMessage(v)
+	if pm.IsMediaVariant {
+		a.applyMediaVariant(ctx, opts, pm, enqueueMedia, limits...)
+		return
+	}
 	if pm.ReactionToID != "" && pm.ReactionEmoji == "" && v.Message != nil && v.Message.GetEncReactionMessage() != nil {
 		a.decryptEncryptedReaction(ctx, &pm, v)
 	}
@@ -754,6 +758,8 @@ func (a *App) handleHistorySync(ctx context.Context, opts SyncOptions, v *events
 		}
 		a.storeHistoryUnreadCount(ctx, chatID, conv)
 		var pendingPolls []historyPollSideEffect
+		// History can list a variant before its parent, so apply them last.
+		var pendingVariants []wa.ParsedMessage
 		for _, m := range conv.Messages {
 			lastEvent.Store(nowUTC().UnixNano())
 			if m.Message == nil {
@@ -779,6 +785,10 @@ func (a *App) handleHistorySync(ctx context.Context, opts SyncOptions, v *events
 					continue
 				}
 				pm = wa.ParseLiveMessage(evt)
+			}
+			if pm.IsMediaVariant {
+				pendingVariants = append(pendingVariants, pm)
+				continue
 			}
 			var pollEvt *events.Message
 			if normalized, evt, ok := a.normalizeHistoryPollMessage(pm, m.Message); ok {
@@ -806,6 +816,7 @@ func (a *App) handleHistorySync(ctx context.Context, opts SyncOptions, v *events
 					pendingPolls = append(pendingPolls, historyPollSideEffect{pm: pm, evt: pollEvt, hist: m.Message})
 				}
 			} else if ctx.Err() != nil {
+				a.applyMediaVariants(context.WithoutCancel(ctx), opts, pendingVariants, enqueueMedia, limits...)
 				a.handleHistoryPollSideEffectsBatch(context.WithoutCancel(ctx), pendingPolls)
 				return
 			}
@@ -817,6 +828,7 @@ func (a *App) handleHistorySync(ctx context.Context, opts SyncOptions, v *events
 		if ctx.Err() != nil {
 			flushCtx = context.WithoutCancel(ctx)
 		}
+		a.applyMediaVariants(flushCtx, opts, pendingVariants, enqueueMedia, limits...)
 		a.handleHistoryPollSideEffectsBatch(flushCtx, pendingPolls)
 	}
 	if !a.eventsEnabled() {

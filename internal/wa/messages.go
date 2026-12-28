@@ -97,6 +97,10 @@ type ParsedMessage struct {
 	Edited           bool
 	Revoked          bool
 	Call             *ParsedCallEvent
+	// IsMediaVariant marks an alternate upload of media that VariantParentID
+	// already carries. It must never be stored as a message of its own.
+	IsMediaVariant  bool   `json:"-"`
+	VariantParentID string `json:"-"`
 	// UnhandledPayload names the populated waE2E.Message field when parsing
 	// extracted no content at all. Empty when the message was understood.
 	UnhandledPayload string
@@ -178,7 +182,7 @@ func (pm ParsedMessage) HasContent() bool {
 // discarding content. Field names come from the protobuf descriptor, so new
 // WhatsApp message types are reported without needing a code change here.
 func markUnhandledPayload(m *waProto.Message, pm *ParsedMessage) {
-	if m == nil || pm == nil || pm.HasContent() {
+	if m == nil || pm == nil || pm.IsMediaVariant || pm.HasContent() {
 		return
 	}
 	var names []string
@@ -223,6 +227,11 @@ func extractWAProto(m *waProto.Message, pm *ParsedMessage) *waProto.Message {
 			return extractWAProto(replacement, pm)
 		}
 		return m
+	}
+	if child := m.GetAssociatedChildMessage().GetMessage(); child != nil {
+		if parentID, ok := mediaVariantAssociation(m, child); ok {
+			return extractMediaVariant(child, parentID, pm)
+		}
 	}
 	if inner := contentWrapper(m); inner != nil {
 		return extractWAProto(inner, pm)
