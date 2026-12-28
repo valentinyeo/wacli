@@ -158,6 +158,7 @@ func getMessageByChatFilter(db *store.DB, chatJIDs []string, id string) (store.M
 			if counts, cerr := db.MessageReceipts(m.ChatJID, m.MsgID); cerr == nil {
 				m.DeliveredTo = counts.Delivered
 				m.ReadBy = counts.Read
+				m.PlayedBy = counts.Played
 			}
 			return m, nil
 		}

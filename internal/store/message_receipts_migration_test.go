@@ -65,7 +65,7 @@ func TestReadOnlyOlderStoreReportsNoReceipts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListMessages: %v", err)
 	}
-	if len(msgs) != 1 || msgs[0].DeliveredTo != 0 || msgs[0].ReadBy != 0 {
+	if len(msgs) != 1 || msgs[0].DeliveredTo != 0 || msgs[0].ReadBy != 0 || msgs[0].PlayedBy != 0 {
 		t.Fatalf("messages = %+v, want one message with no receipt counts", msgs)
 	}
 }

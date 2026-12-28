@@ -38,7 +38,7 @@ func TestMessageReceiptsOnlyEverMoveForward(t *testing.T) {
 		t.Fatalf("read: %v", err)
 	}
 	counts, _ = db.MessageReceipts(chat, "m1")
-	if counts.Delivered != 1 || counts.Read != 1 {
+	if counts.Delivered != 1 || counts.Read != 1 || counts.Played != 0 {
 		t.Fatalf("after read = %+v, want the same recipient counted once, as read", counts)
 	}
 
@@ -49,6 +49,20 @@ func TestMessageReceiptsOnlyEverMoveForward(t *testing.T) {
 	counts, _ = db.MessageReceipts(chat, "m1")
 	if counts.Read != 1 {
 		t.Fatalf("after a late delivery = %+v, want the read kept", counts)
+	}
+
+	// Playing goes further than reading, and a late read must not undo it.
+	for _, status := range []string{"played", "read"} {
+		if err := db.UpsertMessageReceipt(chat, "m1", chat, status, at.Add(4*time.Minute)); err != nil {
+			t.Fatalf("%s: %v", status, err)
+		}
+		counts, err = db.MessageReceipts(chat, "m1")
+		if err != nil {
+			t.Fatalf("MessageReceipts after %s: %v", status, err)
+		}
+		if want := (MessageReceiptCounts{Delivered: 1, Read: 1, Played: 1}); counts != want {
+			t.Fatalf("after %s = %+v, want %+v", status, counts, want)
+		}
 	}
 
 	if err := db.UpsertMessageReceipt(chat, "m1", chat, "typing", at); err == nil {
@@ -79,7 +93,7 @@ func TestReceiptsForMessagesWeDoNotHaveAreDropped(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("UpsertMessage: %v", err)
 	}
-	if err := db.UpsertMessageReceipt(chat, "theirs", chat, "read", at); err != nil {
+	if err := db.UpsertMessageReceipt(chat, "theirs", chat, "played", at); err != nil {
 		t.Fatalf("incoming message: %v", err)
 	}
 	for _, c := range [][2]string{{chat, "unknown-message"}, {"999@s.whatsapp.net", "m1"}, {chat, "theirs"}} {
@@ -87,7 +101,7 @@ func TestReceiptsForMessagesWeDoNotHaveAreDropped(t *testing.T) {
 		if err != nil {
 			t.Fatalf("MessageReceipts: %v", err)
 		}
-		if counts.Delivered != 0 {
+		if counts != (MessageReceiptCounts{}) {
 			t.Fatalf("%v carries %+v, want nothing stored", c, counts)
 		}
 	}
@@ -116,19 +130,46 @@ func TestMessageListCarriesReceiptCounts(t *testing.T) {
 	if len(msgs) != 1 {
 		t.Fatalf("messages = %d, want 1", len(msgs))
 	}
-	// Three recipients have it, two of them have read it: enough to tell a group
-	// where everybody has read from one where somebody has.
-	if msgs[0].DeliveredTo != 3 || msgs[0].ReadBy != 2 {
-		t.Fatalf("counts = %d delivered, %d read; want 3 and 2", msgs[0].DeliveredTo, msgs[0].ReadBy)
+	// Three recipients have it, two of them have read it and one of those played
+	// it: enough to tell a group where everybody has read from one where somebody
+	// has, and a voice note that was opened from one that was heard.
+	if msgs[0].DeliveredTo != 3 || msgs[0].ReadBy != 2 || msgs[0].PlayedBy != 1 {
+		t.Fatalf("counts = %d delivered, %d read, %d played; want 3, 2 and 1", msgs[0].DeliveredTo, msgs[0].ReadBy, msgs[0].PlayedBy)
+	}
+	counts, err := db.MessageReceipts(group, "g1")
+	if err != nil {
+		t.Fatalf("MessageReceipts: %v", err)
+	}
+	if want := (MessageReceiptCounts{Delivered: 3, Read: 2, Played: 1}); counts != want {
+		t.Fatalf("MessageReceipts = %+v, want %+v", counts, want)
 	}
 
-	other, err := db.ListMessages(ListMessagesParams{ChatJID: "123@s.whatsapp.net", Limit: 5})
+	// One message we sent that was only read, and one they sent us.
+	dm := "123@s.whatsapp.net"
+	seedOutgoing(t, db, dm, "read-only", at)
+	if err := db.UpsertMessageReceipt(dm, "read-only", dm, "read", at.Add(time.Minute)); err != nil {
+		t.Fatalf("read receipt: %v", err)
+	}
+	if err := db.UpsertMessage(UpsertMessageParams{ChatJID: dm, MsgID: "theirs", Timestamp: at, Text: "hi"}); err != nil {
+		t.Fatalf("UpsertMessage: %v", err)
+	}
+	if err := db.UpsertMessageReceipt(dm, "theirs", dm, "played", at.Add(time.Minute)); err != nil {
+		t.Fatalf("incoming receipt: %v", err)
+	}
+	other, err := db.ListMessages(ListMessagesParams{ChatJID: dm, Limit: 5})
 	if err != nil {
 		t.Fatalf("ListMessages other chat: %v", err)
 	}
+	if len(other) != 2 {
+		t.Fatalf("other chat messages = %d, want 2", len(other))
+	}
 	for _, m := range other {
-		if m.DeliveredTo != 0 || m.ReadBy != 0 {
-			t.Fatalf("a message nobody reported on carries %+v", m)
+		want := 0
+		if m.MsgID == "read-only" {
+			want = 1
+		}
+		if m.DeliveredTo != want || m.ReadBy != want || m.PlayedBy != 0 {
+			t.Fatalf("%s = %d delivered, %d read, %d played; want %d, %d and 0", m.MsgID, m.DeliveredTo, m.ReadBy, m.PlayedBy, want, want)
 		}
 	}
 }

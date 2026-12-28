@@ -344,7 +344,7 @@ func retrievalReceiptFreshness(t *testing.T, parent *retrievalCLI) {
 			}
 			messages := h.run(a.StoreDir(), "", "messages", "list")
 			m := messages["messages"].([]any)[0].(map[string]any)
-			if m["ReadBy"] != float64(0) || m["DeliveredTo"] != float64(0) {
+			if m["ReadBy"] != float64(0) || m["DeliveredTo"] != float64(0) || m["PlayedBy"] != float64(0) {
 				t.Fatal("receipt fault did not block the stored receipt")
 			}
 			if source := messages["source"].(map[string]any); source["last_sync_at"] != nil {
@@ -354,8 +354,18 @@ func retrievalReceiptFreshness(t *testing.T, parent *retrievalCLI) {
 			retrievalSyncEvents(t, a, receipt)
 			messages = h.run(a.StoreDir(), "", "messages", "list")
 			m = messages["messages"].([]any)[0].(map[string]any)
-			if m["ReadBy"] != float64(1) || m["DeliveredTo"] != float64(1) || messages["source"].(map[string]any)["last_sync_at"] == nil {
+			if m["ReadBy"] != float64(1) || m["DeliveredTo"] != float64(1) || m["PlayedBy"] != float64(0) || messages["source"].(map[string]any)["last_sync_at"] == nil {
 				t.Fatal("successful receipt retry did not establish counts and freshness")
+			}
+			played := *receipt
+			played.Type = types.ReceiptTypePlayed
+			retrievalSyncEvents(t, a, &played)
+			listed := h.run(a.StoreDir(), "", "messages", "list")["messages"].([]any)[0].(map[string]any)
+			shown := h.run(a.StoreDir(), "", "messages", "show", "--chat", "123@s.whatsapp.net", "--id", "m000")
+			for command, m := range map[string]map[string]any{"list": listed, "show": shown} {
+				if m["DeliveredTo"] != float64(1) || m["ReadBy"] != float64(1) || m["PlayedBy"] != float64(1) {
+					t.Fatalf("messages %s after a played receipt = %v, want one delivered, read and played", command, m)
+				}
 			}
 		})
 	}
