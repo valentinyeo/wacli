@@ -38,10 +38,12 @@ func (d *DB) UpsertMessageReceipt(chatJID, msgID, recipientJID, status string, t
 	return err
 }
 
-// MessageReceiptCounts is how many recipients have reached each state.
+// MessageReceiptCounts is how many recipients have reached each state. A
+// recipient who played a message counts in all three.
 type MessageReceiptCounts struct {
 	Delivered int
 	Read      int
+	Played    int
 }
 
 // MessageReceipts reports the counts for one message, for callers that hold a
@@ -49,9 +51,11 @@ type MessageReceiptCounts struct {
 func (d *DB) MessageReceipts(chatJID, msgID string) (MessageReceiptCounts, error) {
 	var counts MessageReceiptCounts
 	err := d.sql.QueryRowContext(storeCtx(), `
-		SELECT COUNT(*), COALESCE(SUM(CASE WHEN status IN ('read','played') THEN 1 ELSE 0 END), 0)
+		SELECT COUNT(*),
+			COALESCE(SUM(CASE WHEN status IN ('read','played') THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN status = 'played' THEN 1 ELSE 0 END), 0)
 		FROM message_receipts WHERE chat_jid = ? AND msg_id = ?
-	`, strings.TrimSpace(chatJID), strings.TrimSpace(msgID)).Scan(&counts.Delivered, &counts.Read)
+	`, strings.TrimSpace(chatJID), strings.TrimSpace(msgID)).Scan(&counts.Delivered, &counts.Read, &counts.Played)
 	if err != nil {
 		return MessageReceiptCounts{}, err
 	}

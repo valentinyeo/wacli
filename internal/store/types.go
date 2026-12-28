@@ -102,11 +102,13 @@ type Message struct {
 	DeletedAt       *time.Time `json:"deleted_at,omitempty"`
 	DeletionReason  string     `json:"deletion_reason,omitempty"`
 	PayloadPurgedAt *time.Time `json:"payload_purged_at,omitempty"`
-	// How many recipients reported the message delivered, and how many of those
-	// went on to read it. Both stay 0 for a message nobody reported on, which
-	// includes every message stored before receipts were kept.
+	// How many recipients reported the message delivered, how many of those went
+	// on to read it, and how many of those played it. ReadBy includes PlayedBy.
+	// All stay 0 for a message nobody reported on, which includes every message
+	// stored before receipts were kept.
 	DeliveredTo int
 	ReadBy      int
+	PlayedBy    int
 	Snippet     string
 	rowID       int64
 }

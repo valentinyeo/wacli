@@ -605,8 +605,29 @@ func TestGetMessageByChatFilterCarriesDeliveryState(t *testing.T) {
 	if err != nil {
 		t.Fatalf("getMessageByChatFilter: %v", err)
 	}
-	if msg.DeliveredTo != 1 || msg.ReadBy != 1 {
-		t.Fatalf("delivery state = %d delivered, %d read; want 1 and 1", msg.DeliveredTo, msg.ReadBy)
+	if msg.DeliveredTo != 1 || msg.ReadBy != 1 || msg.PlayedBy != 0 {
+		t.Fatalf("delivery state = %d delivered, %d read, %d played; want 1, 1 and 0", msg.DeliveredTo, msg.ReadBy, msg.PlayedBy)
+	}
+
+	if err := db.UpsertMessageReceipt(chat, "mid", chat, "played", now.Add(2*time.Minute)); err != nil {
+		t.Fatalf("played receipt: %v", err)
+	}
+	shown, err := getMessageByChatFilter(db, []string{chat}, "mid")
+	if err != nil {
+		t.Fatalf("getMessageByChatFilter after played: %v", err)
+	}
+	listed, err := db.ListMessages(store.ListMessagesParams{ChatJID: chat, Limit: 1})
+	if err != nil || len(listed) != 1 {
+		t.Fatalf("ListMessages = %d messages, err %v; want 1", len(listed), err)
+	}
+	for name, m := range map[string]store.Message{"show": shown, "list": listed[0]} {
+		data, err := json.Marshal(m)
+		if err != nil {
+			t.Fatalf("Marshal %s: %v", name, err)
+		}
+		if !strings.Contains(string(data), `"DeliveredTo":1,"ReadBy":1,"PlayedBy":1`) {
+			t.Fatalf("%s JSON after a played receipt = %s", name, data)
+		}
 	}
 }
 
