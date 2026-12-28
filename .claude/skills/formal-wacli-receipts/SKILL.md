@@ -18,8 +18,11 @@ Pass: `Model checking completed. No error has been found.` with zero invariant o
 
 ## What is covered
 
-- `internal/store/message_receipts.go` `UpsertMessageReceipt`: `WHERE EXISTS (... from_me = 1)` and `ON CONFLICT DO UPDATE ... WHERE ? > CASE message_receipts.status ...`.
-- `internal/store/message_receipts.go` `MessageReceipts` and `internal/store/messages.go` `receiptColumns`: counts for `DeliveredTo` (any receipt), `ReadBy` (`read` or `played`), and `PlayedBy` (`played`).
+Base commit, confirmed against the model: `c9c4bbb` (`feat(store): expose PlayedBy on messages`).
+
+- `internal/store/message_receipts.go` `UpsertMessageReceipt` (lines 13-39): `WHERE EXISTS (... from_me = 1)` and `ON CONFLICT DO UPDATE ... WHERE ? > CASE message_receipts.status ...`.
+- `internal/store/message_receipts.go` `MessageReceipts` (lines 51-62): counts `Delivered`, `Read` (`status IN ('read','played')`), and `Played` (`status = 'played'`).
+- `internal/store/messages.go` `receiptColumns` (lines 58-65) and `scanMessagesFrom` (line 651): selects and scans `DeliveredTo`, `ReadBy`, and `PlayedBy` (defaulting to `0, 0, 0` when `!d.receiptsEnabled`).
 
 ## Invariants checked
 
