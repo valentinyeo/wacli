@@ -201,3 +201,90 @@ func TestBackfillHistoryRecoversPreferenceAfterLateFirstResponse(t *testing.T) {
 		t.Fatalf("requests=%v result=%+v", requests, res)
 	}
 }
+
+func emptyBackfillTestResponse(chat types.JID) *events.HistorySync {
+	hs := backfillTestResponse(chat.String(), "unused", time.Time{})
+	hs.Data.Conversations[0].Messages = nil
+	return hs
+}
+
+func TestBackfillHistoryRetriesPhoneIdentityWhenLIDIsEmpty(t *testing.T) {
+	tt := newIdentityFallbackTest(t, "m0")
+	var requests []string
+	pnCalls := 0
+	tt.f.onDemandHistory = func(info types.MessageInfo, _ int) *events.HistorySync {
+		requests = append(requests, requestLabel(info))
+		if info.Chat != tt.pn {
+			return emptyBackfillTestResponse(tt.lid)
+		}
+		pnCalls++
+		hs := backfillTestResponse(tt.pn.String(), "older-"+string(rune('0'+pnCalls)), tt.base.Add(-time.Duration(pnCalls)*time.Second))
+		if pnCalls == 2 {
+			hs.Data.Conversations[0].EndOfHistoryTransferType = waHistorySync.Conversation_COMPLETE_AND_NO_MORE_MESSAGE_REMAIN_ON_PRIMARY.Enum()
+		}
+		return hs
+	}
+	opts := backfillRetryOptions(tt.pn.String())
+	opts.Requests = 3
+	res, err := tt.a.BackfillHistory(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("BackfillHistory: %v (requests %v)", err, requests)
+	}
+	// The second batch goes straight to the identity that returned messages.
+	want := []string{"lid:m0", "s.whatsapp.net:m0", "s.whatsapp.net:older-1"}
+	if !slices.Equal(requests, want) {
+		t.Fatalf("requests = %v, want %v", requests, want)
+	}
+	if res.RequestsSent != 3 || res.ResponsesSeen != 3 || res.MessagesAdded != 2 {
+		t.Fatalf("result = %+v", res)
+	}
+	for _, id := range []string{"older-1", "older-2"} {
+		if _, err := tt.a.db.GetMessage(tt.pn.String(), id); err != nil {
+			t.Fatalf("message %s not stored: %v", id, err)
+		}
+	}
+	warnings := tt.identityRetryWarnings(t)
+	if len(warnings) != 1 || warnings[0]["request_chat_jid"] != tt.lid.String() || warnings[0]["retry_request_chat_jid"] != tt.pn.String() {
+		t.Fatalf("identity retry warnings = %v", warnings)
+	}
+	if message, _ := warnings[0]["message"].(string); !strings.Contains(message, "empty history response") {
+		t.Fatalf("warning message = %q, want empty response reason", message)
+	}
+}
+
+func TestBackfillHistoryEmptyLIDResponseIsNotATimeout(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		pnAnswers     bool
+		wantResponses int
+	}{
+		{"phone identity is silent", false, 1},
+		{"phone identity is empty", true, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// m1 would be the next anchor if the timeout leaked out.
+			tt := newIdentityFallbackTest(t, "m0", "m1")
+			var requests []string
+			tt.f.onDemandHistory = func(info types.MessageInfo, _ int) *events.HistorySync {
+				requests = append(requests, requestLabel(info))
+				if info.Chat == tt.pn && !tc.pnAnswers {
+					return nil
+				}
+				return emptyBackfillTestResponse(info.Chat)
+			}
+			res, err := tt.a.BackfillHistory(context.Background(), backfillRetryOptions(tt.pn.String()))
+			if err != nil {
+				t.Fatalf("BackfillHistory: %v (requests %v)", err, requests)
+			}
+			if want := []string{"lid:m0", "s.whatsapp.net:m0"}; !slices.Equal(requests, want) {
+				t.Fatalf("requests = %v, want %v", requests, want)
+			}
+			if res.RequestsSent != 2 || res.ResponsesSeen != tc.wantResponses || res.MessagesAdded != 0 {
+				t.Fatalf("result = %+v, want 2 requests, %d responses, 0 added", res, tc.wantResponses)
+			}
+			if warnings := tt.identityRetryWarnings(t); len(warnings) != 1 {
+				t.Fatalf("identity retry warnings = %v, want 1", warnings)
+			}
+		})
+	}
+}
