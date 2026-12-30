@@ -44,7 +44,7 @@ func (c *Client) init() (err error) {
 		}
 	}
 
-	logger := newWhatsmeowLogger("Client", "ERROR", os.Stderr)
+	logger := newWhatsmeowLogger("Client", "WARN", os.Stderr)
 	c.client = whatsmeow.NewClient(deviceStore, logger)
 	// FetchAppStateEvents fails closed without this: recovery snapshots must
 	// return every mutation so wacli can rebuild its own database.

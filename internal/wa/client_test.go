@@ -29,8 +29,12 @@ func TestNewEnablesRetryMessageStore(t *testing.T) {
 	if !c.client.UseRetryMessageStore {
 		t.Fatal("expected retry message store to be enabled")
 	}
-	if _, ok := c.client.Log.(*whatsmeowLogger); !ok {
+	logger, ok := c.client.Log.(*whatsmeowLogger)
+	if !ok {
 		t.Fatalf("client logger = %T, want *whatsmeowLogger", c.client.Log)
+	}
+	if want := whatsmeowLogLevels["WARN"]; logger.min != want {
+		t.Fatalf("client logger min level = %d, want WARN (%d)", logger.min, want)
 	}
 	if got := c.LinkedJID(); got != "" {
 		t.Fatalf("LinkedJID before auth = %q", got)
