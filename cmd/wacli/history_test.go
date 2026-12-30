@@ -85,3 +85,13 @@ func TestHistoryFillDryRunSelectsReadyChats(t *testing.T) {
 		t.Fatalf("dry-run output missing selection markers: %q", raw)
 	}
 }
+
+func TestHistoryBackfillAnchorRejectsMultipleRequests(t *testing.T) {
+	err := execute([]string{
+		"--store", t.TempDir(), "history", "backfill",
+		"--chat", "15551234567@s.whatsapp.net", "--anchor", "M-ANCHOR", "--requests", "2",
+	})
+	if err == nil || !strings.Contains(err.Error(), "--requests must be 1 when --anchor is set") {
+		t.Fatalf("error = %v, want --requests validation", err)
+	}
+}

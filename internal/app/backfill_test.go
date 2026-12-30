@@ -390,3 +390,142 @@ func storeUpsertMessage(chatJID, id string, ts time.Time, text string) store.Ups
 		Text:       text,
 	}
 }
+
+const anchorTestChat = "15551234567@s.whatsapp.net"
+
+// newAnchorTest stores M-OLDEST, M-ANCHOR (sent by us) and M-NEWEST ten minutes
+// apart, leaving room for a gap before the anchor.
+func newAnchorTest(t *testing.T) (*App, *fakeWA, time.Time) {
+	t.Helper()
+	a := newTestApp(t)
+	f := newFakeWA()
+	a.wa = f
+	base := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+	if err := a.db.UpsertChat(anchorTestChat, "dm", "Test contact", base); err != nil {
+		t.Fatalf("UpsertChat: %v", err)
+	}
+	for i, id := range []string{"M-OLDEST", "M-ANCHOR", "M-NEWEST"} {
+		msg := storeUpsertMessage(anchorTestChat, id, base.Add(time.Duration(i)*10*time.Minute), "existing")
+		msg.FromMe = id == "M-ANCHOR"
+		if err := a.db.UpsertMessage(msg); err != nil {
+			t.Fatalf("UpsertMessage: %v", err)
+		}
+	}
+	return a, f, base
+}
+
+func anchorOptions(anchor string) BackfillOptions {
+	opts := backfillRetryOptions(anchorTestChat)
+	opts.AnchorMsgID = anchor
+	return opts
+}
+
+func TestBackfillHistoryAnchorFillsMidChatGap(t *testing.T) {
+	a, f, base := newAnchorTest(t)
+	var eventLog bytes.Buffer
+	a.opts.Events = out.NewEventWriter(&eventLog, true)
+	var requests []types.MessageInfo
+	f.onDemandHistory = func(info types.MessageInfo, count int) *events.HistorySync {
+		requests = append(requests, info)
+		return backfillTestResponse(anchorTestChat, "M-GAP", base.Add(5*time.Minute))
+	}
+	res, err := a.BackfillHistory(context.Background(), anchorOptions(" M-ANCHOR "))
+	if err != nil {
+		t.Fatalf("BackfillHistory: %v", err)
+	}
+	if len(requests) != 1 {
+		t.Fatalf("requests = %+v, want 1", requests)
+	}
+	if got := requests[0]; got.ID != "M-ANCHOR" || !got.Timestamp.Equal(base.Add(10*time.Minute)) || !got.IsFromMe {
+		t.Fatalf("request = %+v, want M-ANCHOR's ID, timestamp and FromMe", got)
+	}
+	if res.RequestsSent != 1 || res.ResponsesSeen != 1 || res.MessagesAdded != 1 {
+		t.Fatalf("result = %+v", res)
+	}
+	if _, err := a.db.GetMessage(anchorTestChat, "M-GAP"); err != nil {
+		t.Fatalf("gap message not stored: %v", err)
+	}
+	oldest, err := a.db.GetOldestMessageInfo(anchorTestChat)
+	if err != nil || oldest.MsgID != "M-OLDEST" {
+		t.Fatalf("oldest = %+v, err = %v", oldest, err)
+	}
+	if log := eventLog.String(); !strings.Contains(log, `"backfill_response"`) || strings.Contains(log, `"backfill_stopped"`) {
+		t.Fatalf("unexpected lifecycle events: %s", log)
+	}
+}
+
+func TestBackfillHistoryAnchorIsNotReplacedWhenSilent(t *testing.T) {
+	a, f, _ := newAnchorTest(t)
+	var anchors []string
+	f.onDemandHistory = func(info types.MessageInfo, count int) *events.HistorySync {
+		anchors = append(anchors, info.ID)
+		return nil
+	}
+	_, err := a.BackfillHistory(context.Background(), anchorOptions("M-ANCHOR"))
+	if err == nil || !strings.Contains(err.Error(), "timed out waiting for on-demand history sync response (anchor M-ANCHOR)") {
+		t.Fatalf("error = %v, want timeout naming M-ANCHOR", err)
+	}
+	if !slices.Equal(anchors, []string{"M-ANCHOR"}) {
+		t.Fatalf("anchors = %v, want only M-ANCHOR", anchors)
+	}
+}
+
+func TestBackfillHistoryAnchorRetriesPhoneIdentity(t *testing.T) {
+	tt := newIdentityFallbackTest(t, "M-OLDEST", "M-ANCHOR")
+	var requests []string
+	tt.f.onDemandHistory = func(info types.MessageInfo, count int) *events.HistorySync {
+		requests = append(requests, requestLabel(info))
+		if info.Chat != tt.pn {
+			return nil
+		}
+		return backfillTestResponse(tt.pn.String(), "M-GAP", tt.base)
+	}
+	opts := backfillRetryOptions(tt.pn.String())
+	opts.AnchorMsgID = "M-ANCHOR"
+	res, err := tt.a.BackfillHistory(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("BackfillHistory: %v (requests %v)", err, requests)
+	}
+	if want := []string{"lid:M-ANCHOR", "s.whatsapp.net:M-ANCHOR"}; !slices.Equal(requests, want) {
+		t.Fatalf("requests = %v, want %v", requests, want)
+	}
+	if res.RequestsSent != 2 || res.ResponsesSeen != 1 || res.MessagesAdded != 1 {
+		t.Fatalf("result = %+v", res)
+	}
+	if warnings := tt.identityRetryWarnings(t); len(warnings) != 1 {
+		t.Fatalf("identity retry warnings = %v, want 1", warnings)
+	}
+}
+
+func TestBackfillHistoryAnchorMustExistInChat(t *testing.T) {
+	a, f, base := newAnchorTest(t)
+	otherChat := "15557654321@s.whatsapp.net"
+	if err := a.db.UpsertChat(otherChat, "dm", "Other contact", base); err != nil {
+		t.Fatalf("UpsertChat: %v", err)
+	}
+	if err := a.db.UpsertMessage(storeUpsertMessage(otherChat, "M-ELSEWHERE", base, "existing")); err != nil {
+		t.Fatalf("UpsertMessage: %v", err)
+	}
+	calls := 0
+	f.onDemandHistory = func(types.MessageInfo, int) *events.HistorySync {
+		calls++
+		return nil
+	}
+	_, err := a.BackfillHistory(context.Background(), anchorOptions("M-ELSEWHERE"))
+	if err == nil || !strings.Contains(err.Error(), "anchor message M-ELSEWHERE not found in "+anchorTestChat) {
+		t.Fatalf("error = %v, want anchor not found", err)
+	}
+	if calls != 0 {
+		t.Fatalf("requests = %d, want 0", calls)
+	}
+}
+
+func TestBackfillHistoryAnchorRejectsMultipleRequests(t *testing.T) {
+	a, _, _ := newAnchorTest(t)
+	opts := anchorOptions("M-ANCHOR")
+	opts.Requests = 2
+	_, err := a.BackfillHistory(context.Background(), opts)
+	if err == nil || !strings.Contains(err.Error(), "--requests must be 1 when --anchor is set") {
+		t.Fatalf("error = %v, want --requests validation", err)
+	}
+}
