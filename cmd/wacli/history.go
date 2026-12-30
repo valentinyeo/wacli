@@ -127,6 +127,7 @@ func newHistoryFillCmd(flags *rootFlags) *cobra.Command {
 
 func newHistoryBackfillCmd(flags *rootFlags) *cobra.Command {
 	var chat string
+	var anchor string
 	var count int
 	var requests int
 	var wait time.Duration
@@ -154,6 +155,7 @@ func newHistoryBackfillCmd(flags *rootFlags) *cobra.Command {
 
 			res, err := a.BackfillHistory(ctx, app.BackfillOptions{
 				ChatJID:        chat,
+				AnchorMsgID:    anchor,
 				Count:          count,
 				Requests:       requests,
 				WaitPerRequest: wait,
@@ -179,6 +181,7 @@ func newHistoryBackfillCmd(flags *rootFlags) *cobra.Command {
 	}
 
 	cmd.Flags().StringVar(&chat, "chat", "", "chat JID")
+	cmd.Flags().StringVar(&anchor, "anchor", "", "message ID in local DB to backfill before (defaults to oldest message in chat)")
 	cmd.Flags().IntVar(&count, "count", app.DefaultBackfillCount, "number of messages to request per on-demand sync")
 	cmd.Flags().IntVar(&requests, "requests", app.DefaultBackfillRequests, "number of history batches to request (each may retry once after a timeout)")
 	cmd.Flags().DurationVar(&wait, "wait", 60*time.Second, "time to wait for an on-demand response per request")

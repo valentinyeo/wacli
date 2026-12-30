@@ -19,6 +19,7 @@ import (
 
 type BackfillOptions struct {
 	ChatJID        string
+	AnchorMsgID    string // empty means the chat's oldest stored message
 	Count          int
 	Requests       int
 	WaitPerRequest time.Duration
@@ -217,6 +218,15 @@ func (a *App) BackfillHistory(ctx context.Context, opts BackfillOptions) (Backfi
 		return resp, err
 	}
 
+	emitResponse := func(chatStr string, resp onDemandResponse) {
+		a.emitOrPrint("backfill_response", map[string]any{
+			"chat_jid":       chatStr,
+			"conversations":  resp.conversations,
+			"messages":       resp.messages,
+			"responses_seen": responsesSeen,
+		}, "On-demand history sync: %d conversations, %d messages.\n", resp.conversations, resp.messages)
+	}
+
 	syncRes, err := a.Sync(ctx, SyncOptions{
 		Mode:             SyncModeOnce,
 		AllowQR:          false,
@@ -226,6 +236,28 @@ func (a *App) BackfillHistory(ctx context.Context, opts BackfillOptions) (Backfi
 			// Sync can learn mappings and migrate old LID rows while connecting.
 			// Resolve the local identity only after that migration has completed.
 			chatStr := a.canonicalStoreJID(ctx, chat).String()
+			if opts.AnchorMsgID != "" {
+				msg, err := a.db.GetMessage(chatStr, opts.AnchorMsgID)
+				if errors.Is(err, sql.ErrNoRows) {
+					return fmt.Errorf("anchor message %s not found in %s", opts.AnchorMsgID, chatStr)
+				}
+				if err != nil {
+					return err
+				}
+				resp, err := requestAnchor(ctx, store.MessageInfo{
+					ChatJID:    msg.ChatJID,
+					MsgID:      msg.MsgID,
+					Timestamp:  msg.Timestamp,
+					FromMe:     msg.FromMe,
+					SenderJID:  msg.SenderJID,
+					SenderName: msg.SenderName,
+				})
+				if err != nil {
+					return err
+				}
+				emitResponse(chatStr, resp)
+				return nil
+			}
 			for i := 0; i < opts.Requests; i++ {
 				oldest, err := a.db.GetOldestMessageInfo(chatStr)
 				if err != nil {
@@ -252,12 +284,7 @@ func (a *App) BackfillHistory(ctx context.Context, opts BackfillOptions) (Backfi
 					return err
 				}
 
-				a.emitOrPrint("backfill_response", map[string]any{
-					"chat_jid":       chatStr,
-					"conversations":  resp.conversations,
-					"messages":       resp.messages,
-					"responses_seen": responsesSeen,
-				}, "On-demand history sync: %d conversations, %d messages.\n", resp.conversations, resp.messages)
+				emitResponse(chatStr, resp)
 
 				newOldest, err := a.db.GetOldestMessageInfo(chatStr)
 				// A retry's newer anchor is not progress past the original oldest row.
@@ -302,6 +329,7 @@ func (a *App) BackfillHistory(ctx context.Context, opts BackfillOptions) (Backfi
 }
 
 func normalizeBackfillOptions(opts BackfillOptions) BackfillOptions {
+	opts.AnchorMsgID = strings.TrimSpace(opts.AnchorMsgID)
 	if opts.Count <= 0 {
 		opts.Count = DefaultBackfillCount
 	}
@@ -323,6 +351,9 @@ func validateBackfillOptions(opts BackfillOptions) error {
 	}
 	if opts.Requests > MaxBackfillRequests {
 		return fmt.Errorf("--requests must be <= %d (got %d)", MaxBackfillRequests, opts.Requests)
+	}
+	if opts.AnchorMsgID != "" && opts.Requests > 1 {
+		return fmt.Errorf("--requests must be 1 when --anchor is set (got %d)", opts.Requests)
 	}
 	return nil
 }
