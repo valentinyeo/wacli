@@ -179,12 +179,13 @@ func (a *App) BackfillHistory(ctx context.Context, opts BackfillOptions) (Backfi
 	}
 
 	// A mapped 1:1 chat has two identities. The primary device files some
-	// chats under the LID and others under the phone number, and answers only
-	// requests addressed to the one it uses (#444). Ask by LID first, retry the
-	// same anchor by phone number when that goes unanswered, and keep using
-	// the identity of the successful attempt. Late replies have no request ID,
-	// so either identity remains eligible for fallback in later batches. Resolve on every
-	// request: sync can learn a mapping while connecting.
+	// chats under the LID and others under the phone number. A request addressed
+	// to the other one goes unanswered (#444) or gets an immediate reply with no
+	// messages. Ask by LID first, retry the same anchor by phone number in
+	// either case, and keep using the identity of the successful attempt. Late
+	// replies have no request ID, so either identity remains eligible for
+	// fallback in later batches. Resolve on every request: sync can learn a
+	// mapping while connecting.
 	var preferPN bool
 	requestIdentities := func(ctx context.Context) []types.JID {
 		lidChat := a.wa.ResolvePNToLID(ctx, chat)
@@ -199,20 +200,29 @@ func (a *App) BackfillHistory(ctx context.Context, opts BackfillOptions) (Backfi
 	}
 	requestAnchor := func(ctx context.Context, anchor store.MessageInfo) (onDemandResponse, error) {
 		ids := requestIdentities(ctx)
-		resp, err := request(ctx, anchor, ids[0])
-		if len(ids) < 2 || !errors.Is(err, errResponseTimeout) || ctx.Err() != nil {
-			return resp, err
+		first, err := request(ctx, anchor, ids[0])
+		timedOut := errors.Is(err, errResponseTimeout)
+		empty := err == nil && first.messages == 0
+		if len(ids) < 2 || ctx.Err() != nil || (!timedOut && !empty) {
+			return first, err
+		}
+		outcome := "no history response"
+		if empty {
+			outcome = "empty history response"
 		}
 		a.emitWarning("backfill_identity_retry",
-			fmt.Sprintf("warning: no history response for anchor %s from %s; retrying with %s", anchor.MsgID, ids[0], ids[1]),
+			fmt.Sprintf("warning: %s for anchor %s from %s; retrying with %s", outcome, anchor.MsgID, ids[0], ids[1]),
 			map[string]any{
 				"chat_jid":               a.canonicalStoreJID(ctx, chat).String(),
 				"anchor_msg_id":          anchor.MsgID,
 				"request_chat_jid":       ids[0].String(),
 				"retry_request_chat_jid": ids[1].String(),
 			})
-		resp, err = request(ctx, anchor, ids[1])
-		if err == nil {
+		resp, err := request(ctx, anchor, ids[1])
+		if empty && errors.Is(err, errResponseTimeout) {
+			return first, nil
+		}
+		if err == nil && (timedOut || resp.messages > 0) {
 			preferPN = ids[1].Server == types.DefaultUserServer
 		}
 		return resp, err

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- History: retry `history backfill` with the other chat identity when the phone answers the first one with no messages, not only when it stays silent.
 - History: add `history backfill --anchor MSG_ID` to request messages before a specific stored message and repair gaps in the middle of a chat.
 - Sync: store one message for WhatsApp HD and motion-photo dual uploads, upgrading the original's media instead of adding a duplicate row.
 - Messages: report how many recipients played a sent message as `PlayedBy`, alongside `DeliveredTo` and `ReadBy`.
